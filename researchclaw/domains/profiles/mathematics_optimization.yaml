@@ -2,6 +2,7 @@ domain_id: mathematics_optimization
 display_name: Mathematical Optimization
 parent_domain: mathematics
 experiment_paradigm: comparison
+data_provenance_policy: synthetic_allowed
 condition_terminology:
   baseline: reference optimizer
   proposed: proposed optimizer

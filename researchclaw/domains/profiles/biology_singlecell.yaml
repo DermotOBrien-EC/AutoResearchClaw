@@ -3,6 +3,7 @@ display_name: Single-Cell Analysis
 parent_domain: biology
 
 experiment_paradigm: comparison
+data_provenance_policy: synthetic_allowed
 condition_terminology:
   baseline: standard pipeline
   proposed: proposed method

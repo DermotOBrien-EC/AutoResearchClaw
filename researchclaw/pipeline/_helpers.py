@@ -775,6 +775,94 @@ def _parse_metrics_from_stdout(stdout: str) -> dict[str, Any]:
     return metrics
 
 
+# Dataset-provenance contract (Stage-12 gate). The ``DATASET_USED:`` stamp is
+# self-reported by generated experiment code, so this is contract enforcement,
+# not proof of provenance: honest code that loads a real dataset passes, silent
+# synthetic fallback with no stamp fails a ``real_dataset_required`` profile.
+_DATASET_USED_RE = re.compile(r"^\s*DATASET_USED:\s*(\S.*?)\s*$", re.IGNORECASE | re.MULTILINE)
+
+# Substrings that mark a stamped dataset name as synthetic rather than real.
+_SYNTHETIC_MARKERS = (
+    "synthetic", "random", "randn", "rand(", "toy", "dummy", "fake",
+    "generated", "mock", "simulate",
+)
+
+
+def _parse_dataset_used_stamp(stdout: str) -> str | None:
+    """Return the dataset name from the last ``DATASET_USED: <name>`` line.
+
+    Returns ``None`` if no (non-empty) stamp is present. The last match wins so
+    that a repair re-run's final stamp is the one consulted.
+    """
+    if not stdout:
+        return None
+    matches = _DATASET_USED_RE.findall(stdout)
+    for raw in reversed(matches):
+        name = raw.strip()
+        if name:
+            return name
+    return None
+
+
+def _check_dataset_provenance(stamp: str | None) -> tuple[bool, str]:
+    """Evaluate the provenance contract for a parsed ``DATASET_USED`` stamp.
+
+    Returns ``(contract_ok, reason)``. The contract holds when a stamp is
+    present and does not look synthetic. This is independent of any policy:
+    whether a failed contract is *enforced* is decided by the caller.
+    """
+    if not stamp:
+        return False, "no DATASET_USED stamp found in experiment stdout"
+    lowered = stamp.lower()
+    for marker in _SYNTHETIC_MARKERS:
+        if marker in lowered:
+            return False, f"DATASET_USED stamp '{stamp}' looks synthetic (matched '{marker}')"
+    return True, f"DATASET_USED stamp '{stamp}' present"
+
+
+def _build_provenance_report(
+    *,
+    policy: str,
+    stamp: str | None,
+    contract_ok: bool,
+    reason: str,
+    enforce_enabled: bool,
+    run_status: str,
+    metrics: dict[str, Any] | None = None,
+    stdout: str | None = None,
+    stderr: str | None = None,
+) -> dict[str, Any]:
+    """Assemble ``provenance_report.json`` distinguishing contract from enforcement.
+
+    ``enforced`` is True only for an active ``real_dataset_required`` policy;
+    ``hard_fail`` (the sole condition that fails the stage) is ``enforced and
+    not contract_ok``. For every other policy a missing stamp yields
+    ``contract_ok=False`` but ``enforced=False`` / ``hard_fail=False``.
+    """
+    enforced = bool(
+        enforce_enabled
+        and policy == "real_dataset_required"
+        and run_status != "failed"
+    )
+    hard_fail = bool(enforced and not contract_ok)
+
+    def _tail(text: str | None, n: int = 2000) -> str:
+        return (text or "")[-n:]
+
+    return {
+        "policy": policy,
+        "stamp": stamp,
+        "contract_ok": contract_ok,
+        "enforced": enforced,
+        "hard_fail": hard_fail,
+        "reason": reason,
+        "run_status": run_status,
+        "metrics_keys": len(metrics or {}),
+        "stdout_tail": _tail(stdout),
+        "stderr_tail": _tail(stderr),
+    }
+
+
 def _flatten_structured_metrics(sr: Any) -> dict[str, float]:
     """Flatten a sandbox-written ``results.json`` into a metric dict.
 

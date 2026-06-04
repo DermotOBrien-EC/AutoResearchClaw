@@ -3,6 +3,7 @@ display_name: Graph Neural Networks (ML)
 parent_domain: ml
 
 experiment_paradigm: comparison
+data_provenance_policy: real_dataset_required
 condition_terminology:
   baseline: baseline
   proposed: proposed method

@@ -3,6 +3,7 @@ display_name: Robotics & Control
 parent_domain: robotics
 
 experiment_paradigm: comparison
+data_provenance_policy: unspecified
 condition_terminology:
   baseline: baseline controller/algorithm
   proposed: proposed controller/algorithm

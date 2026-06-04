@@ -315,6 +315,71 @@ def test_sandbox_config_dataset_cache_root_falls_back_to_default(tmp_path: Path)
     assert config.experiment.sandbox.dataset_cache_root == "/opt/datasets"
 
 
+def test_enforce_dataset_provenance_defaults_true():
+    assert ExperimentConfig().enforce_dataset_provenance is True
+
+
+def test_enforce_dataset_provenance_parses_override(tmp_path: Path):
+    data = _valid_config_data()
+    data["experiment"] = {"mode": "sandbox", "enforce_dataset_provenance": False}
+    config = RCConfig.from_dict(data, project_root=tmp_path, check_paths=False)
+    assert config.experiment.enforce_dataset_provenance is False
+
+
+def test_enforce_dataset_provenance_falls_back_to_true_when_omitted(tmp_path: Path):
+    data = _valid_config_data()
+    data["experiment"] = {"mode": "sandbox"}
+    config = RCConfig.from_dict(data, project_root=tmp_path, check_paths=False)
+    assert config.experiment.enforce_dataset_provenance is True
+
+
+def test_domain_profile_parses_data_provenance_policy(tmp_path: Path):
+    from researchclaw.domains.detector import _load_profile
+
+    p = tmp_path / "p.yaml"
+    p.write_text(
+        "domain_id: demo\nexperiment_paradigm: comparison\n"
+        "data_provenance_policy: real_dataset_required\n",
+        encoding="utf-8",
+    )
+    profile = _load_profile(p)
+    assert profile.data_provenance_policy == "real_dataset_required"
+
+
+def test_domain_profile_unknown_policy_coerces_to_unspecified(tmp_path: Path):
+    from researchclaw.domains.detector import _load_profile
+
+    p = tmp_path / "p.yaml"
+    p.write_text(
+        "domain_id: demo\ndata_provenance_policy: nonsense\n", encoding="utf-8"
+    )
+    assert _load_profile(p).data_provenance_policy == "unspecified"
+
+
+def test_domain_profile_missing_policy_defaults_unspecified(tmp_path: Path):
+    from researchclaw.domains.detector import _load_profile
+
+    p = tmp_path / "p.yaml"
+    p.write_text("domain_id: demo\n", encoding="utf-8")
+    assert _load_profile(p).data_provenance_policy == "unspecified"
+
+
+def test_all_bundled_profiles_have_valid_provenance_policy():
+    """Typo guard: every shipped profile must declare a known policy value."""
+    from researchclaw.domains.detector import (
+        VALID_PROVENANCE_POLICIES,
+        load_all_profiles,
+    )
+
+    profiles = load_all_profiles()
+    assert profiles, "expected bundled profiles to load"
+    for domain_id, profile in profiles.items():
+        assert profile.data_provenance_policy in VALID_PROVENANCE_POLICIES, (
+            f"{domain_id} has invalid data_provenance_policy "
+            f"{profile.data_provenance_policy!r}"
+        )
+
+
 def test_to_dict_roundtrip_rehydrates_equivalent_rcconfig(tmp_path: Path):
     original = RCConfig.from_dict(
         _valid_config_data(),

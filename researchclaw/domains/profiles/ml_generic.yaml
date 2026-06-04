@@ -10,6 +10,7 @@ default_metric_key: primary_metric
 default_metric_direction: maximize
 
 experiment_paradigm: comparison
+data_provenance_policy: unspecified
 condition_terminology:
   baseline: baseline
   proposed: proposed method

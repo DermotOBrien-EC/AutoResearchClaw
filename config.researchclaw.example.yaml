@@ -75,6 +75,11 @@ experiment:
   max_iterations: 10
   metric_key: "primary_metric"
   metric_direction: "minimize"
+  # Master switch for the Stage-12 dataset-provenance gate. When true (default),
+  # a domain profile with data_provenance_policy: real_dataset_required fails the
+  # experiment stage if the generated code does not emit a real-dataset
+  # DATASET_USED: stamp. Fail-open for all other policies regardless of this flag.
+  enforce_dataset_provenance: true
   sandbox:
     # Use ".venv/Scripts/python.exe" on Windows
     python_path: ".venv/bin/python3"

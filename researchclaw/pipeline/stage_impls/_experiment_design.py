@@ -108,6 +108,7 @@ def _execute_experiment_design(
                 "domain_id": _domain_profile.domain_id,
                 "display_name": _domain_profile.display_name,
                 "experiment_paradigm": _domain_profile.experiment_paradigm,
+                "data_provenance_policy": _domain_profile.data_provenance_policy,
                 "core_libraries": _domain_profile.core_libraries,
                 "gpu_required": _domain_profile.gpu_required,
             }, indent=2),

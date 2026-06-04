@@ -3,6 +3,7 @@ display_name: Computational Physics (Simulation)
 parent_domain: physics
 
 experiment_paradigm: simulation
+data_provenance_policy: simulation_required
 condition_terminology:
   baseline: reference method
   proposed: proposed method

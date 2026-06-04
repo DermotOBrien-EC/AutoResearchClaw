@@ -3,6 +3,7 @@ display_name: Numerical Mathematics
 parent_domain: mathematics
 
 experiment_paradigm: convergence
+data_provenance_policy: simulation_required
 condition_terminology:
   baseline: reference method
   proposed: proposed method

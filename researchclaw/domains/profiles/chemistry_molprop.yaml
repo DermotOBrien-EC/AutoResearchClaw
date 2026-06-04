@@ -3,6 +3,7 @@ display_name: Molecular Property Prediction
 parent_domain: chemistry
 
 experiment_paradigm: comparison
+data_provenance_policy: real_dataset_required
 condition_terminology:
   baseline: baseline model
   proposed: proposed model

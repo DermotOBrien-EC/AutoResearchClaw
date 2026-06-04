@@ -3,6 +3,7 @@ display_name: Quantum Chemistry
 parent_domain: chemistry
 
 experiment_paradigm: comparison
+data_provenance_policy: real_dataset_required
 condition_terminology:
   baseline: "reference method (e.g., CCSD(T))"
   proposed: proposed method

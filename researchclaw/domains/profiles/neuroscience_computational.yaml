@@ -3,6 +3,7 @@ display_name: Computational Neuroscience
 parent_domain: neuroscience
 
 experiment_paradigm: simulation
+data_provenance_policy: simulation_required
 condition_terminology:
   baseline: reference model
   proposed: proposed model

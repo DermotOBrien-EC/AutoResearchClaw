@@ -3,6 +3,7 @@ display_name: Empirical Economics
 parent_domain: economics
 
 experiment_paradigm: progressive_spec
+data_provenance_policy: synthetic_allowed
 condition_terminology:
   baseline: "specification (1)"
   proposed: full specification

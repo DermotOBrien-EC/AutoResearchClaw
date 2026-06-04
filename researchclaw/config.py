@@ -557,6 +557,10 @@ class ExperimentConfig:
     metric_key: str = "primary_metric"
     metric_direction: str = "minimize"
     keep_threshold: float = 0.0
+    # Stage-12 dataset-provenance gate master switch. When True (default) the
+    # gate enforces a profile's ``real_dataset_required`` policy; the gate is
+    # always fail-open for other policies regardless of this flag.
+    enforce_dataset_provenance: bool = True
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -1256,6 +1260,9 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         metric_key=data.get("metric_key", "primary_metric"),
         metric_direction=data.get("metric_direction", "minimize"),
         keep_threshold=_safe_float(data.get("keep_threshold"), 0.0),
+        enforce_dataset_provenance=bool(
+            data.get("enforce_dataset_provenance", True)
+        ),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),
             gpu_required=bool(sandbox_data.get("gpu_required", False)),

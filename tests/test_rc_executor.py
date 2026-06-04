@@ -4014,3 +4014,198 @@ class TestExperimentValidatorPrecision:
             in issue
             for issue in issues
         )
+
+
+class TestDatasetProvenanceGate:
+    """Integration tests for the Stage-12 dataset-provenance gate driven through
+    ``_execute_experiment_run`` with a stub sandbox (no real subprocess)."""
+
+    def _make_stub_sandbox(self, stdout: str, results_payload: dict):
+        from types import SimpleNamespace
+
+        class _StubSandbox:
+            def __init__(_self, workdir):
+                _self.workdir = workdir
+
+            def run_project(_self, project_path, timeout_sec):
+                target = _self.workdir / "_project_1" / "results.json"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(results_payload), encoding="utf-8")
+                return SimpleNamespace(
+                    metrics={}, stdout=stdout, stderr="", returncode=0,
+                    elapsed_sec=12.0, timed_out=False,
+                )
+
+            def run(_self, code, timeout_sec):  # pragma: no cover
+                return _self.run_project(None, timeout_sec)
+
+        return _StubSandbox
+
+    def _exp_config(self, enforce: bool = True):
+        from researchclaw.config import (
+            ExperimentConfig, SandboxConfig, ExperimentRepairConfig,
+            OpenCodeConfig, CodeAgentConfig,
+        )
+
+        return ExperimentConfig(
+            mode="sandbox",
+            time_budget_sec=60,
+            max_iterations=1,
+            enforce_dataset_provenance=enforce,
+            sandbox=SandboxConfig(python_path="/usr/bin/env python3"),
+            repair=ExperimentRepairConfig(enabled=False),
+            opencode=OpenCodeConfig(enabled=False),
+            code_agent=CodeAgentConfig(enabled=False),
+        )
+
+    def _run(self, tmp_path, monkeypatch, rc_config, adapters, *, policy, stdout, enforce=True):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        s9 = run_dir / "stage-09"
+        s9.mkdir()
+        (s9 / "exp_plan.yaml").write_text("topic: t\nbaselines: [a]\n", encoding="utf-8")
+        # Persist the policy so the resolver reads it (deterministic, no detection).
+        (s9 / "domain_profile.json").write_text(
+            json.dumps({"domain_id": "x", "data_provenance_policy": policy}),
+            encoding="utf-8",
+        )
+        s10 = run_dir / "stage-10" / "experiment"
+        s10.mkdir(parents=True)
+        (s10 / "main.py").write_text("print('hi')\n", encoding="utf-8")
+        s11 = run_dir / "stage-11"
+        s11.mkdir()
+        (s11 / "schedule.json").write_text(json.dumps({"tasks": [{"id": "t1"}]}), encoding="utf-8")
+        stage_dir = run_dir / "stage-12"
+        stage_dir.mkdir()
+
+        results_payload = {
+            "dataset_used": "MNIST",
+            "conditions": {
+                "bn": {"metrics": {"acc": 0.92}},
+                "rms": {"metrics": {"acc": 0.91}},
+            },
+        }
+        Stub = self._make_stub_sandbox(stdout, results_payload)
+        monkeypatch.setattr(
+            "researchclaw.experiment.factory.create_sandbox",
+            lambda cfg, workdir: Stub(workdir),
+        )
+        monkeypatch.setattr(
+            "researchclaw.pipeline.stage_impls._execution._ensure_sandbox_deps",
+            lambda code, py: [],
+        )
+        cfg = rc_config.__class__(
+            **{**rc_config.__dict__, "experiment": self._exp_config(enforce)}
+        )
+        result = rc_executor._execute_experiment_run(
+            stage_dir, run_dir, cfg, adapters, llm=None
+        )
+        report_path = stage_dir / "provenance_report.json"
+        report = json.loads(report_path.read_text()) if report_path.exists() else None
+        return result, stage_dir, report
+
+    def test_real_required_with_valid_stamp_passes(self, tmp_path, monkeypatch, rc_config, adapters):
+        result, _stage, report = self._run(
+            tmp_path, monkeypatch, rc_config, adapters,
+            policy="real_dataset_required", stdout="DATASET_USED: MNIST\n",
+        )
+        assert result.status == StageStatus.DONE
+        assert report["contract_ok"] is True
+        assert report["enforced"] is True
+        assert report["hard_fail"] is False
+
+    def test_real_required_missing_stamp_hard_fails(self, tmp_path, monkeypatch, rc_config, adapters):
+        result, stage_dir, report = self._run(
+            tmp_path, monkeypatch, rc_config, adapters,
+            policy="real_dataset_required", stdout="trained for 3 epochs\n",
+        )
+        assert result.status == StageStatus.FAILED
+        assert "provenance" in (result.error or "").lower()
+        assert report["hard_fail"] is True
+        # Evidence preserved before the FAILED return.
+        assert (stage_dir / "runs" / "run-1.json").exists()
+        assert (stage_dir / "provenance_report.json").exists()
+
+    def test_real_required_synthetic_stamp_hard_fails(self, tmp_path, monkeypatch, rc_config, adapters):
+        result, _stage, report = self._run(
+            tmp_path, monkeypatch, rc_config, adapters,
+            policy="real_dataset_required", stdout="DATASET_USED: synthetic_blobs\n",
+        )
+        assert result.status == StageStatus.FAILED
+        assert report["hard_fail"] is True
+
+    def test_synthetic_allowed_missing_stamp_passes(self, tmp_path, monkeypatch, rc_config, adapters):
+        result, _stage, report = self._run(
+            tmp_path, monkeypatch, rc_config, adapters,
+            policy="synthetic_allowed", stdout="no stamp here\n",
+        )
+        assert result.status == StageStatus.DONE
+        assert report["contract_ok"] is False
+        assert report["enforced"] is False
+        assert report["hard_fail"] is False
+
+    def test_unspecified_missing_stamp_passes(self, tmp_path, monkeypatch, rc_config, adapters):
+        result, _stage, report = self._run(
+            tmp_path, monkeypatch, rc_config, adapters,
+            policy="unspecified", stdout="",
+        )
+        assert result.status == StageStatus.DONE
+        assert report["hard_fail"] is False
+
+    def test_kill_switch_disables_hard_fail(self, tmp_path, monkeypatch, rc_config, adapters):
+        result, _stage, report = self._run(
+            tmp_path, monkeypatch, rc_config, adapters,
+            policy="real_dataset_required", stdout="", enforce=False,
+        )
+        assert result.status == StageStatus.DONE
+        assert report["enforced"] is False
+        assert report["hard_fail"] is False
+
+    def test_simulated_mode_skips_gate(self, tmp_path, monkeypatch, rc_config, adapters):
+        """Simulated mode never enters the sandbox/docker branch, so the gate
+        does not run and no provenance_report.json is written."""
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        s9 = run_dir / "stage-09"
+        s9.mkdir()
+        (s9 / "domain_profile.json").write_text(
+            json.dumps({"data_provenance_policy": "real_dataset_required"}),
+            encoding="utf-8",
+        )
+        s11 = run_dir / "stage-11"
+        s11.mkdir()
+        (s11 / "schedule.json").write_text(
+            json.dumps({"tasks": [{"id": "t1", "name": "sim"}]}), encoding="utf-8"
+        )
+        stage_dir = run_dir / "stage-12"
+        stage_dir.mkdir()
+        from researchclaw.config import ExperimentConfig
+        cfg = rc_config.__class__(
+            **{**rc_config.__dict__, "experiment": ExperimentConfig(mode="simulated")}
+        )
+        result = rc_executor._execute_experiment_run(
+            stage_dir, run_dir, cfg, adapters, llm=None
+        )
+        assert result.status == StageStatus.DONE
+        assert not (stage_dir / "provenance_report.json").exists()
+
+    def test_stage9_persists_provenance_policy(self, tmp_path, rc_config, adapters):
+        """Stage 9 writes data_provenance_policy into domain_profile.json so the
+        Stage-12 resolver can read it without re-detecting."""
+        from researchclaw.domains.detector import VALID_PROVENANCE_POLICIES
+
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        stage_dir = run_dir / "stage-09"
+        stage_dir.mkdir(parents=True)
+        _write_prior_artifact(
+            run_dir, 8, "hypotheses.md", "# Hypotheses\n\nsome hypothesis text\n"
+        )
+        # FakeLLMClient("{}") makes the stage pause early, but domain_profile.json
+        # is written before that, which is exactly what we assert here.
+        rc_executor._execute_experiment_design(
+            stage_dir, run_dir, rc_config, adapters, llm=FakeLLMClient("{}")
+        )
+        dp = json.loads((stage_dir / "domain_profile.json").read_text())
+        assert "data_provenance_policy" in dp
+        assert dp["data_provenance_policy"] in VALID_PROVENANCE_POLICIES

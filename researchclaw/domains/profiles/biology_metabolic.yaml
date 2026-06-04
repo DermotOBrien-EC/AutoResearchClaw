@@ -28,6 +28,7 @@ biology_agent:
     - "--dangerously-skip-permissions"
 
 experiment_paradigm: simulation
+data_provenance_policy: simulation_required
 
 condition_terminology:
   baseline: wild-type strain (unperturbed reference flux distribution)

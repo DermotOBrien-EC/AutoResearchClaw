@@ -42,6 +42,42 @@ def _resolve_topic_subdir(topic_id: str) -> str:
     return ""
 
 
+# Markers used to classify ARC-Bench manifest datasets when the topic's
+# domain_id has no bundled profile (e.g. ml_general). Synthetic markers win
+# over real ones, so a mixed real+synthetic declaration is synthetic_allowed.
+_SYNTHETIC_DATASET_MARKERS = (
+    "synthetic", "make_", "random", "simulated", "generated",
+    "toy", "dummy", "mock", "bandit", "environment",
+)
+_REAL_DATASET_MARKERS = (
+    "sklearn.datasets.load_", "sklearn.datasets.fetch_",
+    "uci", "openml", "20newsgroups",
+)
+
+
+def _policy_from_datasets(datasets: Any) -> str:
+    """Derive a ``data_provenance_policy`` from a manifest's declared datasets.
+
+    Only used for ARC-Bench domains without a bundled profile. Returns
+    ``"unspecified"`` when no datasets are declared or nothing matches, so the
+    Stage-12 gate stays fail-open unless a real-dataset source is unambiguous.
+    """
+    if not datasets or not isinstance(datasets, list):
+        return "unspecified"
+    blobs = []
+    for d in datasets:
+        if isinstance(d, dict):
+            blobs.append(f"{d.get('name', '')} {d.get('source', '')}".lower())
+        else:
+            blobs.append(str(d).lower())
+    text = " ".join(blobs)
+    if any(marker in text for marker in _SYNTHETIC_DATASET_MARKERS):
+        return "synthetic_allowed"
+    if any(marker in text for marker in _REAL_DATASET_MARKERS):
+        return "real_dataset_required"
+    return "unspecified"
+
+
 def load_manifest(topic_id: str) -> dict[str, Any]:
     sub = _resolve_topic_subdir(topic_id)
     base = ROOT / "config" / sub if sub else ROOT / "config"
@@ -152,6 +188,25 @@ def write_exp_plan(run_dir: Path, manifest: dict[str, Any]) -> None:
                 design.get("compute_requirements", {}).get("gpu_required")
             ),
         }
+    # Carry the bundled profile's dataset-provenance policy into the seeded
+    # Stage-9 artifact so benchmark runs exercise the same Stage-12 gate path
+    # as normal runs. When the ARC-Bench domain_id has no bundled profile, the
+    # field is left "unspecified" (fail-open), which Stage 12 also defaults to.
+    try:
+        from researchclaw.domains.detector import get_profile
+
+        _prof = get_profile(domain["domain_id"])
+        if _prof is not None:
+            # Bundled profile is authoritative.
+            domain["data_provenance_policy"] = _prof.data_provenance_policy
+        else:
+            # ARC-Bench domain (e.g. ml_general) with no bundled profile:
+            # derive the policy from the manifest's declared datasets.
+            domain["data_provenance_policy"] = _policy_from_datasets(
+                design.get("datasets")
+            )
+    except Exception:
+        domain["data_provenance_policy"] = "unspecified"
     (stage_dir / "domain_profile.json").write_text(
         json.dumps(domain, indent=2), encoding="utf-8"
     )

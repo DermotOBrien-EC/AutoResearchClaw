@@ -3,6 +3,7 @@ display_name: Generic Computational Research
 parent_domain: ""
 
 experiment_paradigm: comparison
+data_provenance_policy: synthetic_allowed
 condition_terminology:
   baseline: baseline
   proposed: proposed method

@@ -3,6 +3,7 @@ display_name: Brain Imaging Analysis
 parent_domain: neuroscience
 
 experiment_paradigm: comparison
+data_provenance_policy: synthetic_allowed
 condition_terminology:
   baseline: standard analysis pipeline
   proposed: proposed analysis method

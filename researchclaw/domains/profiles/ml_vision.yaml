@@ -10,6 +10,7 @@ default_metric_key: top1_accuracy
 default_metric_direction: maximize
 
 experiment_paradigm: comparison
+data_provenance_policy: real_dataset_required
 condition_terminology:
   baseline: baseline
   proposed: proposed method

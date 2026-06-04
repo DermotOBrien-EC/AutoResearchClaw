@@ -3,6 +3,7 @@ display_name: PDE Solvers
 parent_domain: physics
 
 experiment_paradigm: convergence
+data_provenance_policy: simulation_required
 condition_terminology:
   baseline: reference solver
   proposed: proposed solver

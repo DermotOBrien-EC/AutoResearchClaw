@@ -66,6 +66,39 @@ class ExperimentParadigm(str, Enum):
     ABLATION_STUDY = "ablation_study"  # systematic component removal
 
 
+class DataProvenancePolicy(str, Enum):
+    """Whether a domain's experiments must use real datasets.
+
+    Drives the Stage-12 dataset-provenance gate. ``unspecified`` is the
+    fail-open default: the gate never hard-fails unless a profile is
+    explicitly ``real_dataset_required``.
+    """
+
+    REAL_DATASET_REQUIRED = "real_dataset_required"
+    SYNTHETIC_ALLOWED = "synthetic_allowed"
+    SIMULATION_REQUIRED = "simulation_required"
+    UNSPECIFIED = "unspecified"
+
+
+VALID_PROVENANCE_POLICIES = frozenset(p.value for p in DataProvenancePolicy)
+
+
+def _coerce_provenance_policy(value: Any) -> str:
+    """Return a valid provenance policy string, defaulting to ``unspecified``.
+
+    Unknown / missing values fail open to ``unspecified`` so that a typo in a
+    profile YAML can never silently turn the Stage-12 gate into a hard block.
+    """
+    if isinstance(value, str) and value in VALID_PROVENANCE_POLICIES:
+        return value
+    if value not in (None, ""):
+        logger.warning(
+            "Unknown data_provenance_policy %r — defaulting to 'unspecified'",
+            value,
+        )
+    return DataProvenancePolicy.UNSPECIFIED.value
+
+
 class MetricType(str, Enum):
     SCALAR = "scalar"
     TABLE = "table"
@@ -95,6 +128,8 @@ class DomainProfile:
 
     # Experiment paradigm
     experiment_paradigm: str = ExperimentParadigm.COMPARISON.value
+    # Dataset provenance policy — drives the Stage-12 provenance gate.
+    data_provenance_policy: str = DataProvenancePolicy.UNSPECIFIED.value
     condition_terminology: dict[str, str] = field(default_factory=lambda: {
         "baseline": "baseline",
         "proposed": "proposed method",
@@ -163,6 +198,9 @@ def _load_profile(path: Path) -> DomainProfile:
         display_name=data.get("display_name", path.stem.replace("_", " ").title()),
         parent_domain=data.get("parent_domain", ""),
         experiment_paradigm=data.get("experiment_paradigm", "comparison"),
+        data_provenance_policy=_coerce_provenance_policy(
+            data.get("data_provenance_policy")
+        ),
         condition_terminology=data.get("condition_terminology", {}),
         typical_file_structure=data.get("typical_file_structure", {}),
         entry_point=data.get("entry_point", "main.py"),

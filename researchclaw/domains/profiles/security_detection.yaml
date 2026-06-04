@@ -3,6 +3,7 @@ display_name: Security / Intrusion Detection
 parent_domain: security
 
 experiment_paradigm: comparison
+data_provenance_policy: synthetic_allowed
 condition_terminology:
   baseline: baseline detector
   proposed: proposed detector

@@ -22,7 +22,9 @@ from researchclaw.llm.client import LLMClient
 from researchclaw.pipeline._domain import _detect_domain
 from researchclaw.pipeline._helpers import (
     StageResult,
+    _build_provenance_report,
     _chat_with_prompt,
+    _check_dataset_provenance,
     _detect_runtime_issues,
     _ensure_sandbox_deps,
     _extract_code_block,
@@ -30,6 +32,7 @@ from researchclaw.pipeline._helpers import (
     _flatten_structured_metrics,
     _get_evolution_overlay,
     _load_hardware_profile,
+    _parse_dataset_used_stamp,
     _parse_metrics_from_stdout,
     _read_prior_artifact,
     _safe_filename,
@@ -41,6 +44,41 @@ from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_provenance_policy(config: RCConfig, run_dir: Path) -> str:
+    """Resolve the dataset-provenance policy for this run.
+
+    Prefers the policy persisted by Stage 9 in ``domain_profile.json`` so the
+    whole run agrees on one policy; only falls back to live domain detection
+    when that artifact is absent or malformed, and fails open to
+    ``"unspecified"`` on any error.
+    """
+    from researchclaw.domains.detector import VALID_PROVENANCE_POLICIES
+
+    raw = _read_prior_artifact(run_dir, "domain_profile.json")
+    if raw:
+        try:
+            data = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            data = None
+        if isinstance(data, dict):
+            # A present, parseable Stage-9 profile is the authority for this run.
+            # An older/custom artifact that predates this field (missing or
+            # invalid policy) must fail open to "unspecified" rather than
+            # re-detect from the topic, which could otherwise turn a migration
+            # case into a hard provenance failure.
+            value = data.get("data_provenance_policy")
+            return value if value in VALID_PROVENANCE_POLICIES else "unspecified"
+        logger.debug("Malformed domain_profile.json; falling back to detection")
+    # Artifact absent or unparseable: fall back to live detection (fail-open).
+    try:
+        from researchclaw.domains.detector import detect_domain
+
+        return detect_domain(config.research.topic).data_provenance_policy
+    except Exception:  # noqa: BLE001
+        logger.debug("Provenance policy detection failed; defaulting to 'unspecified'", exc_info=True)
+        return "unspecified"
 
 
 def _execute_resource_planning(
@@ -480,6 +518,43 @@ def _execute_experiment_run(
                                 "minimum 3 required for statistical validity",
                                 _cname, int(_seeds_run),
                             )
+
+        # Dataset-provenance gate (sandbox/docker only). Runs AFTER all evidence
+        # (run-1.json, results.json, time_budget_warning.json) is on disk, so a
+        # provenance failure still preserves the full run artifacts. This is a
+        # self-reported contract check (DATASET_USED: stamp), separate from the
+        # zero-real-metrics guard; it hard-fails ONLY for an explicit
+        # real_dataset_required policy with enforcement enabled.
+        _enforce_prov = getattr(config.experiment, "enforce_dataset_provenance", True)
+        if run_status != "failed":
+            _policy = _resolve_provenance_policy(config, run_dir)
+            _stamp = _parse_dataset_used_stamp(result.stdout or "")
+            _contract_ok, _reason = _check_dataset_provenance(_stamp)
+            _prov_report = _build_provenance_report(
+                policy=_policy,
+                stamp=_stamp,
+                contract_ok=_contract_ok,
+                reason=_reason,
+                enforce_enabled=bool(_enforce_prov),
+                run_status=run_status,
+                metrics=effective_metrics,
+                stdout=result.stdout,
+                stderr=result.stderr,
+            )
+            (stage_dir / "provenance_report.json").write_text(
+                json.dumps(_prov_report, indent=2), encoding="utf-8"
+            )
+            if _prov_report["hard_fail"]:
+                logger.error(
+                    "Stage 12: dataset-provenance contract failed (policy=%s): %s",
+                    _policy, _reason,
+                )
+                return StageResult(
+                    stage=Stage.EXPERIMENT_RUN,
+                    status=StageStatus.FAILED,
+                    artifacts=("runs/", "provenance_report.json"),
+                    error=f"Dataset provenance contract failed ({_policy}): {_reason}",
+                )
 
     elif mode == "simulated":
         schedule = _safe_json_loads(schedule_text, {})

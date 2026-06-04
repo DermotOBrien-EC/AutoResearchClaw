@@ -2,6 +2,7 @@ domain_id: physics_quantum
 display_name: Quantum Mechanics / Quantum Physics
 parent_domain: physics
 experiment_paradigm: comparison
+data_provenance_policy: unspecified
 condition_terminology:
   baseline: reference method
   proposed: proposed method

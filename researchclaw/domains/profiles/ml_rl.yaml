@@ -3,6 +3,7 @@ display_name: Reinforcement Learning
 parent_domain: ml
 
 experiment_paradigm: comparison
+data_provenance_policy: unspecified
 condition_terminology:
   baseline: baseline algorithm
   proposed: proposed algorithm
