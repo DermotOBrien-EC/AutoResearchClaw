@@ -37,6 +37,161 @@ logger = logging.getLogger(__name__)
 # Local helpers
 # ---------------------------------------------------------------------------
 
+# Generic single words that match across unrelated domains. On their own they
+# are NOT evidence of topic relevance (e.g. "calibration" matches a radiocarbon
+# calibration curve; "classification" matches a medical classification paper),
+# so they are down-weighted and a lone broad-term match does not qualify a
+# candidate. Topic-specific single words (e.g. "platt", "brier", "isotonic")
+# are deliberately absent and count as strong signal.
+_BROAD_TERMS: frozenset[str] = frozenset({
+    "calibration", "calibrated", "classification", "classifier", "regression",
+    "model", "models", "learning", "machine", "analysis", "evaluation",
+    "method", "methods", "dataset", "datasets", "data", "prediction",
+    "predictive", "accuracy", "error", "score", "scores", "network",
+    "networks", "training", "optimization", "algorithm", "algorithms",
+    "performance", "metric", "metrics", "estimation", "inference",
+    "statistical", "study", "approach", "framework", "deep", "neural",
+})
+
+_PHRASE_STOPWORDS: frozenset[str] = frozenset({
+    "the", "a", "an", "of", "for", "and", "or", "with", "to", "in", "on",
+    "under", "using", "via", "that", "whether", "does", "do", "is", "are",
+    "by", "from", "as", "at", "its", "their", "we", "our", "this", "these",
+})
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _extract_topic_phrases(topic: str) -> list[str]:
+    """Extract discriminative two-word phrases from the research topic.
+
+    Adjacent non-stopword token bigrams (e.g. "probability calibration",
+    "random forest", "isotonic regression") are far more specific than the
+    single broad words they contain, so they carry the most weight in the
+    Stage-5 relevance score.
+    """
+    toks = re.findall(r"[a-z0-9]+", topic.lower())
+    phrases: list[str] = []
+    seen: set[str] = set()
+    for a, b in zip(toks, toks[1:]):
+        if a in _PHRASE_STOPWORDS or b in _PHRASE_STOPWORDS:
+            continue
+        if len(a) < 3 and len(b) < 3:
+            continue
+        phrase = f"{a} {b}"
+        if phrase not in seen:
+            seen.add(phrase)
+            phrases.append(phrase)
+    return phrases
+
+
+def _relevance_score(
+    text_blob: str, topic_keywords: list[str], topic_phrases: list[str]
+) -> tuple[float, int, int, int]:
+    """Weighted topic-relevance score for a candidate's title+abstract+venue.
+
+    Returns ``(score, phrase_hits, specific_word_hits, broad_word_hits)``.
+    Phrase matches dominate; topic-specific single words count fully; broad
+    single words count only marginally, so a paper matching only a broad term
+    cannot outrank one matching a phrase or a specific term.
+    """
+    phrase_hits = sum(1 for ph in topic_phrases if ph in text_blob)
+    specific = 0
+    broad = 0
+    for kw in topic_keywords:
+        if re.search(rf"\b{re.escape(kw)}\b", text_blob):
+            if kw in _BROAD_TERMS:
+                broad += 1
+            else:
+                specific += 1
+    score = 3.0 * phrase_hits + 1.0 * specific + 0.25 * broad
+    return score, phrase_hits, specific, broad
+
+
+def _select_screen_candidates(
+    candidates_text: str,
+    topic_keywords: list[str],
+    topic_phrases: list[str],
+    *,
+    max_chars: int,
+    max_abstract_len: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """Rank/select candidates for Stage-5 screening by topic relevance.
+
+    Relevance (phrase- and specificity-weighted) is the primary sort key;
+    citation count and year are tie-breakers only — so globally famous but
+    off-topic papers cannot dominate the truncated set the LLM screens.
+    A candidate qualifies only with a phrase or specific-word match (or >=2
+    broad words); injected seminal/foundational papers are held to the
+    stricter bar of a real phrase match. If nothing clears the bar, falls back
+    to the unranked candidates (preserving prior fail-open-to-screen behaviour;
+    the screen then fail-closes by pausing on an empty shortlist).
+    """
+    scored: list[dict[str, Any]] = []
+    dropped = 0
+    for raw_line in candidates_text.strip().splitlines():
+        row = _safe_json_loads(raw_line, {})
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title", "")).lower()
+        abstract = str(row.get("abstract", "")).lower()
+        venue = str(row.get("venue", "")).lower()
+        text_blob = f"{title} {abstract} {venue}"
+        score, ph, sp, br = _relevance_score(text_blob, topic_keywords, topic_phrases)
+        is_seminal = row.get("source") == "seminal_library"
+        if is_seminal:
+            relevant = ph >= 1  # foundational injections need a real phrase match
+        else:
+            relevant = ph >= 1 or sp >= 1 or br >= 2
+        if relevant:
+            # Relevance TIER is the primary ranking signal so that citation
+            # count can never promote a broad-only paper above one with a
+            # phrase or specific-term match (2 = phrase, 1 = specific, 0 =
+            # broad-only). Score orders within a tier; citation/year break ties.
+            row["relevance_tier"] = 2 if ph >= 1 else (1 if sp >= 1 else 0)
+            row["relevance_score"] = round(score, 3)
+            row["keyword_overlap"] = ph + sp + br
+            scored.append(row)
+        else:
+            dropped += 1
+
+    rows = scored
+    if not rows:
+        # Nothing cleared the relevance bar — preserve prior behaviour.
+        rows = [r for r in _parse_jsonl_rows(candidates_text) if isinstance(r, dict)]
+
+    rows.sort(
+        key=lambda r: (
+            r.get("relevance_tier", 0),
+            r.get("relevance_score", 0.0),
+            _safe_int(r.get("citation_count", 0)),
+            _safe_int(r.get("year", 0)),
+        ),
+        reverse=True,
+    )
+
+    for row in rows:
+        abstract = row.get("abstract", "")
+        if isinstance(abstract, str) and len(abstract) > max_abstract_len:
+            row["abstract"] = abstract[:max_abstract_len] + "..."
+        row.pop("authors", None)
+
+    # Select highest-relevance rows within the char budget (already ordered).
+    selected: list[dict[str, Any]] = []
+    total = 0
+    for row in rows:
+        line = json.dumps(row, ensure_ascii=False)
+        if selected and total + len(line) + 1 > max_chars:
+            break
+        selected.append(row)
+        total += len(line) + 1
+    return selected, dropped
+
 
 def _expand_search_queries(queries: list[str], topic: str) -> list[str]:
     """Expand search queries for broader literature coverage.
@@ -643,57 +798,30 @@ def _execute_literature_screen(
 ) -> StageResult:
     candidates_text = _read_prior_artifact(run_dir, "candidates.jsonl") or ""
 
-    # --- P1-1: keyword relevance pre-filter ---
-    # Before LLM screening, drop papers whose title+abstract share no keywords
-    # with the research topic.  This catches cross-domain noise cheaply.
+    # --- Relevance-ranked candidate selection (P1-1 + T2.2 + relevance sort) ---
+    # Rank candidates by topic relevance BEFORE the char-budget truncation, so
+    # globally famous but off-topic papers cannot dominate the screened set
+    # purely on citation count. Phrase/specific-term matches outrank lone broad
+    # terms; citation/year are tie-breakers only.
     topic_keywords = _extract_topic_keywords(
         config.research.topic, config.research.domains
     )
-    filtered_rows: list[dict[str, Any]] = []
-    dropped_count = 0
-    for raw_line in candidates_text.strip().splitlines():
-        row = _safe_json_loads(raw_line, {})
-        if not isinstance(row, dict):
-            continue
-        title = str(row.get("title", "")).lower()
-        abstract = str(row.get("abstract", "")).lower()
-        text_blob = f"{title} {abstract}"
-        overlap = sum(1 for kw in topic_keywords if kw in text_blob)
-        # T2.2: Relaxed from ≥2 to ≥1 keyword hit — previous threshold was
-        # too aggressive (94% rejection rate).  Single-keyword matches are
-        # still screened by the LLM in the next step.
-        if overlap >= 1:
-            row["keyword_overlap"] = overlap
-            filtered_rows.append(row)
-        else:
-            dropped_count += 1
-    # If pre-filter dropped everything, fall back to original (safety valve)
-    if not filtered_rows:
-        filtered_rows = _parse_jsonl_rows(candidates_text)
-    # Truncate abstracts and strip authors to reduce token usage
-    for row in filtered_rows:
-        abstract = row.get("abstract", "")
-        if isinstance(abstract, str) and len(abstract) > _MAX_ABSTRACT_LEN:
-            row["abstract"] = abstract[:_MAX_ABSTRACT_LEN] + "..."
-        # Strip authors list — not needed for screening and inflates tokens
-        row.pop("authors", None)
-
-    # Rebuild candidates_text from filtered rows
-    candidates_text = "\n".join(
-        json.dumps(r, ensure_ascii=False) for r in filtered_rows
+    topic_phrases = _extract_topic_phrases(config.research.topic)
+    selected_rows, dropped_count = _select_screen_candidates(
+        candidates_text,
+        topic_keywords,
+        topic_phrases,
+        max_chars=_MAX_CANDIDATES_CHARS,
+        max_abstract_len=_MAX_ABSTRACT_LEN,
     )
-    # Cap total candidates text size to avoid blowing token budget
-    if len(candidates_text) > _MAX_CANDIDATES_CHARS:
-        # Truncate at newline boundary to avoid cutting mid-JSON-line
-        candidates_text = candidates_text[:_MAX_CANDIDATES_CHARS].rsplit("\n", 1)[0]
-        logger.info(
-            "Candidates text truncated to %d chars for screening",
-            len(candidates_text),
-        )
+    candidates_text = "\n".join(
+        json.dumps(r, ensure_ascii=False) for r in selected_rows
+    )
     logger.info(
-        "Domain pre-filter: kept %d, dropped %d (keywords: %s)",
-        len(filtered_rows),
+        "Stage 5 relevance selection: kept %d, dropped %d (phrases: %s; keywords: %s)",
+        len(selected_rows),
         dropped_count,
+        topic_phrases[:6],
         topic_keywords[:8],
     )
 
@@ -743,7 +871,7 @@ def _execute_literature_screen(
             json.dumps(
                 {
                     "outcome": "model_rejected_all",
-                    "candidates_screened": len(filtered_rows),
+                    "candidates_screened": len(selected_rows),
                     "shortlist_size": 0,
                     "note": (
                         "Strict screen returned empty shortlist. Pipeline paused; "
@@ -757,7 +885,7 @@ def _execute_literature_screen(
         )
         logger.warning(
             "Stage 5: model rejected all %d candidates — pausing pipeline",
-            len(filtered_rows),
+            len(selected_rows),
         )
         return StageResult(
             stage=Stage.LITERATURE_SCREEN,
@@ -769,8 +897,8 @@ def _execute_literature_screen(
         )
     if not shortlist:
         rows = (
-            filtered_rows[:_MIN_SHORTLIST]
-            if filtered_rows
+            selected_rows[:_MIN_SHORTLIST]
+            if selected_rows
             else _parse_jsonl_rows(candidates_text)[:_MIN_SHORTLIST]
         )
         for idx, item in enumerate(rows):
@@ -787,7 +915,7 @@ def _execute_literature_screen(
         existing_titles = {
             str(s.get("title", "")).lower().strip() for s in shortlist
         }
-        for row in filtered_rows:
+        for row in selected_rows:
             if len(shortlist) >= _MIN_SHORTLIST:
                 break
             title_lower = str(row.get("title", "")).lower().strip()
