@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from researchclaw.adapters import AdapterBundle
-from researchclaw.config import RCConfig
+from researchclaw.config import RCConfig, SandboxConfig
 from researchclaw.experiment.validator import (
     CodeValidation,
     format_issues_for_llm,
@@ -224,6 +224,66 @@ def _check_rl_compatibility(code: str) -> list[str]:
     return errors
 
 
+def _sandbox_pkg_hint(sandbox_cfg: SandboxConfig, pm: PromptManager) -> str:
+    """Package-availability hint for sandbox-mode code generation.
+
+    Default (empty ``available_packages``) keeps the minimal numpy+stdlib hint
+    that forbids sklearn. When ``available_packages`` is set (a full-stack
+    sandbox interpreter, e.g. a project ``.venv``), advertise those packages and
+    drop the restriction so the model uses real libraries instead of hand-rolled
+    numpy plus synthetic stand-ins. numpy/stdlib are always implied, so a
+    user-listed ``numpy`` is de-duped to avoid awkward double wording.
+    """
+    packages = [
+        str(p).strip()
+        for p in (sandbox_cfg.available_packages or [])
+        if str(p).strip()
+    ]
+    if packages:
+        package_text = ", ".join(dict.fromkeys(packages))
+        return (
+            "\nAVAILABLE PACKAGES (sandbox mode): Python stdlib"
+            f"{', ' + package_text if package_text else ''}.\n"
+            "These packages are pre-installed in the sandbox interpreter; import them "
+            "directly and do not pip install at runtime. Prefer real datasets bundled "
+            "with available libraries (for example, sklearn.datasets.load_* when sklearn "
+            "is listed) over synthetic stand-ins.\n"
+        )
+    return pm.block("pkg_hint_sandbox")
+
+
+def _offline_guidance(
+    sandbox_cfg: SandboxConfig, mode: str, pm: PromptManager
+) -> str:
+    """Offline (network_policy='none') dataset + package guidance.
+
+    Docker mode (and default sandbox with no declared ``available_packages``)
+    keeps the Docker-image torchvision guidance (datasets pre-cached at
+    ``dataset_cache_root``). Only sandbox mode with a non-empty
+    ``available_packages`` uses the generic local block (a full-stack .venv),
+    keeping the same no-network / no-pip / no-synthetic / DATASET_USED rules;
+    sklearn-specific dataset examples are appended only when sklearn is actually
+    in the list. Docker never receives local-sandbox guidance even if a sandbox
+    ``available_packages`` happens to be configured.
+    """
+    use_local = mode == "sandbox" and bool(sandbox_cfg.available_packages)
+    if not use_local:
+        return pm.block(
+            "network_disabled_guidance",
+            dataset_cache_root=sandbox_cfg.dataset_cache_root,
+        )
+    guidance = pm.block("network_disabled_guidance_local")
+    pkgs = {str(p).strip().lower() for p in sandbox_cfg.available_packages}
+    if "sklearn" in pkgs or "scikit-learn" in pkgs:
+        guidance += (
+            "\nsklearn ships bundled datasets that need no download: "
+            "sklearn.datasets.load_wine(), load_breast_cancer(), load_digits(), "
+            "load_iris(), load_diabetes(); use sklearn.datasets.fetch_* only if "
+            "the cache already exists offline.\n"
+        )
+    return guidance
+
+
 def _execute_code_generation(
     stage_dir: Path,
     run_dir: Path,
@@ -293,7 +353,7 @@ def _execute_code_generation(
                     f"- Avoid large batch sizes\n"
                 )
         else:
-            pkg_hint = _pm.block("pkg_hint_sandbox")
+            pkg_hint = _sandbox_pkg_hint(config.experiment.sandbox, _pm)
     else:
         pkg_hint = ""
 
@@ -321,13 +381,13 @@ def _execute_code_generation(
             else "none"  # sandbox mode has no network
         )
         if _net_policy == "none":
-            # Network disabled: inject strict offline-only guidance.
-            # Pass the configured dataset cache root so the prompt points the
-            # model at the right pre-staged path; defaults to /opt/datasets.
+            # Network disabled: inject strict offline-only guidance. Docker (and
+            # default sandbox) use the torchvision / dataset_cache_root block; a
+            # full-stack sandbox (available_packages set) uses the local
+            # bundled-dataset block instead.
             try:
-                extra_guidance += _pm.block(
-                    "network_disabled_guidance",
-                    dataset_cache_root=config.experiment.sandbox.dataset_cache_root,
+                extra_guidance += _offline_guidance(
+                    config.experiment.sandbox, config.experiment.mode, _pm
                 )
             except Exception:  # noqa: BLE001
                 pass

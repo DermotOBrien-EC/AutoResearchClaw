@@ -318,6 +318,27 @@ _DEFAULT_BLOCKS: dict[str, str] = {
         "If your research topic requires a dataset NOT in the pre-cached list,\n"
         "you MUST adapt to use one of the 6 pre-cached datasets instead.\n"
     ),
+    "network_disabled_guidance_local": (
+        "\n## NO NETWORK ACCESS (local full-stack sandbox)\n"
+        "This experiment runs with network_policy='none'. There is NO network access\n"
+        "at ANY phase (no pip install, no dataset downloads, no HTTP requests).\n\n"
+        "### Datasets: use ones bundled with the AVAILABLE PACKAGES listed above.\n"
+        "Use datasets that ship INSIDE those installed libraries and need no network.\n"
+        "If your topic needs a dataset that is NOT bundled and cannot be loaded\n"
+        "offline, raise FileNotFoundError and exit non-zero. Do NOT synthesise it.\n\n"
+        "### FORBIDDEN (will cause runtime failure):\n"
+        "- Do NOT create setup.py or requirements.txt (no network, no pip install)\n"
+        "- Do NOT use download=True, urllib, requests, httpx, or HuggingFace load_dataset()\n"
+        "- Do NOT import packages outside the AVAILABLE PACKAGES list above\n"
+        "- Do NOT silently fall back to synthetic data if a dataset is unavailable.\n"
+        "  Raise FileNotFoundError and exit non-zero instead. A failed dataset load is\n"
+        "  a real failure to surface, not something to paper over with random arrays.\n\n"
+        "### Required: dataset provenance stamp\n"
+        "After your code successfully loads a dataset, print a single line to stdout of\n"
+        "the form `DATASET_USED: <name>` (e.g. `DATASET_USED: wine`). Emit this stamp\n"
+        "exactly once, with no surrounding decoration. Downstream metric parsing relies\n"
+        "on this line as a dataset-provenance signal.\n"
+    ),
     "network_full_guidance": (
         "\n## Network Access: Full\n"
         "This experiment runs with network_policy='full'. Network access is available\n"

@@ -233,6 +233,12 @@ class SandboxConfig:
     # to raise FileNotFoundError rather than fall back to synthetic data if
     # the cache is missing. Default matches the production sandbox image.
     dataset_cache_root: str = "/opt/datasets"
+    # Opt-in: when non-empty, sandbox-mode code generation advertises these
+    # packages as available (e.g. ["scipy", "sklearn", "pandas", "matplotlib"])
+    # instead of the default "numpy + stdlib only" hint that forbids sklearn.
+    # Use when sandbox.python_path is a full-stack interpreter (e.g. a project
+    # .venv). Empty (default) preserves the minimal-numpy behaviour.
+    available_packages: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1249,6 +1255,9 @@ def _parse_stat_agent_config(data: dict[str, Any]) -> StatAgentConfig:
 
 def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
     sandbox_data = data.get("sandbox") or {}
+    _avail_pkgs = sandbox_data.get("available_packages") or []
+    if isinstance(_avail_pkgs, str):
+        _avail_pkgs = [_avail_pkgs]  # tolerate a scalar package name, not chars
     docker_data = data.get("docker") or {}
     ssh_data = data.get("ssh_remote") or {}
     colab_data = data.get("colab_drive") or {}
@@ -1273,6 +1282,7 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
             dataset_cache_root=sandbox_data.get(
                 "dataset_cache_root", SandboxConfig.dataset_cache_root
             ),
+            available_packages=[str(p) for p in _avail_pkgs],
         ),
         docker=DockerSandboxConfig(
             image=docker_data.get("image", "researchclaw/experiment:latest"),
